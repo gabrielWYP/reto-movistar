@@ -21,32 +21,47 @@ Negocio.
 
 ## Estado
 
-El primer MVP visual permite recorrer un caso ficticio con los agentes de las
-ramas `camila`, `Arian` y `Mauricio`, integrados respectivamente como
-Facturación, Cobranzas y BI. Incluye una máquina de estados controlada, dos
-aprobaciones humanas, evidencia por agente y una línea de auditoría demostrativa.
+El Supervisor es la única superficie de carga: publica una vez las seis fuentes
+del dataset y ejecuta análisis autónomos (`runs`) que recorren Facturación,
+Cobranzas y BI en orden fijo. Cada fase pasa por un Judge que decide de forma
+determinista (o con modelo cuando la evidencia lo requiere): aprueba, reintenta
+una vez o deriva a revisión manual. Los hallazgos se cuantifican en soles y se
+muestran al analista; cuando un hallazgo no tiene magnitud, el Judge lo reporta
+sin detener el análisis. El analista cierra cada run con una validación humana
+final (aceptar o rechazar) sobre el paquete de evidencia.
 
-La emisión de facturas, la aplicación de pagos y las integraciones corporativas siguen siendo simuladas hasta contar con autorización y contratos técnicos reales.
+Cada llamada al modelo de un run se sella en un objeto de auditoría con cadena
+de hash verificable en OCI Object Storage (opcional; se habilita con las
+variables `SONIA_OCI_*`). Facturación expone una cola de trabajo priorizada para
+el analista, Cobranzas un workbench operativo y BI incorpora los KPIs de
+Cobranzas.
+
+La emisión de facturas, la aplicación de pagos y las integraciones corporativas
+siguen siendo simuladas hasta contar con autorización y contratos técnicos
+reales; el Judge bloquea las reglas que solicitan efectos externos reales. El
+MVP visual original sigue disponible como escenario de demostración.
 
 ## Arquitectura del repositorio
 
 ```text
 front/
-├── agents/{billing,collections}/   # integración mínima y tarjeta
+├── agents/{billing,collections,bi}/   # integración mínima y tarjeta
 ├── assets/
 └── Dockerfile
 back/
-├── src/sonia/agents/billing/
+├── src/sonia/                # API, Supervisor, orquestador de runs, Judge, persistencia
 ├── tests/
 ├── Dockerfile
 └── pyproject.toml
-Agente Cobranzas/
-├── BACK/src/collections_agent/
-└── FRONT/
-Agente BI/
-├── BACK/src/bi_agent/
-├── FRONT/
-└── DEPLOY/
+Agente_Facturacion/           # billing_agent (especialista de Facturación)
+Agente Cobranzas/             # collections_agent (especialista de Cobranzas)
+Agente BI/                    # bi_agent (especialista de BI)
+business/                     # reglas de proceso y casos de aceptación (YAML, CSV)
+data/synthetic/               # datos ficticios
+evals/                        # criterios y casos de evaluación
+docs/                         # guías, decisiones de arquitectura y runbooks
+openspec/                     # especificaciones del flujo de trabajo
+prompts/                      # prompts de los agentes
 ```
 
 El Ingress publica solo `front`; Nginx enruta `/api/*` y `/health` al Service
@@ -67,9 +82,12 @@ docker compose down --volumes
 
 El Supervisor en `http://localhost:8080/` es la única superficie de carga
 manual. `POST /api/supervisor/dataset` valida las seis fuentes contra
-Facturación, Cobranzas y BI antes de publicarlas de forma atómica en RAM. Si un
-agente rechaza el paquete, ninguno cambia. El dataset se pierde al reiniciar el
-pod.
+Facturación, Cobranzas y BI antes de publicarlas de forma atómica. Si un agente
+rechaza el paquete, ninguno cambia. El estado vive en RAM y se rehidrata desde
+almacenamiento durable al arrancar (`SONIA_STORAGE_ROOT`); sin almacenamiento
+configurado, un reinicio del pod pierde el dataset. Con las respuestas a las
+reglas del dataset se crea y ejecuta un análisis autónomo, que el Supervisor
+muestra con sus Judge gates, hallazgos cuantificados y validación final.
 
 El Agente de Cobranzas se abre desde su tarjeta o directamente en
 `http://localhost:8080/agents/collections/index.html`. Su API vive bajo
@@ -110,7 +128,10 @@ source .venv-py312/bin/activate
 python -m sonia
 ```
 
-Los contratos operativos están disponibles en `GET /health`, `GET /api/agents`,
-`GET /api/collections/status` y `GET /api/bi/status`. Producción publica las dos imágenes compartidas desde
-`front/Dockerfile` y `back/Dockerfile`; el `Dockerfile` raíz se conserva
-solo para compatibilidad local.
+Los contratos operativos están disponibles en `GET /health`, `GET /ready`,
+`GET /api/agents`, `GET /api/collections/status` y `GET /api/bi/status`.
+Producción publica las dos imágenes compartidas desde `front/Dockerfile` y
+`back/Dockerfile`; el `Dockerfile` raíz se conserva solo para compatibilidad
+local. El despliegue a K3S (`.github/workflows/deploy-k3s.yml`) publica imágenes
+inmutables en GHCR y despliega a `reto-movistar.ikigais.app`, reenviando la
+configuración de OCI para el rastro de auditoría.
